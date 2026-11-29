@@ -118,7 +118,7 @@ def build_direct(a: argparse.Namespace, build_dir: Path) -> Path:
         "-O3", "-DNDEBUG", "-fPIC", "-fvisibility=hidden", "-fno-math-errno",
         "-fno-trapping-math", "-ffp-contract=fast", "-funroll-loops", "-fno-fast-math",
         f"-I{NATIVE / 'include'}", f"-I{NATIVE / 'src'}", f"-I{NATIVE / 'third_party'}",
-        f"-I{NATIVE / 'third_party' / 'miniz'}", "-DADVTG_VERSION_STRING=\"2.0.0\"",
+        f"-I{NATIVE / 'third_party' / 'miniz'}", "-DADVTG_VERSION_STRING=\"2.2.0\"",
         "-DADVTG_BUILDING", "-DMINIZ_NO_STDIO", "-DADVTG_WITH_AUDIO_CAPTURE=1",
         "-DADVTG_WITH_AUDIO_IO=1", "-DADVTG_WITH_RENDERER=1",
     ]  # fmt: skip

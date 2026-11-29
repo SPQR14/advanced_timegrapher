@@ -1,6 +1,7 @@
 """Advanced Timegrapher (adv_tg) package."""
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
+__codename__ = "Turbo Stage III"
 
 import importlib.util
 import os
