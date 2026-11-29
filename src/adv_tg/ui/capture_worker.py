@@ -44,7 +44,13 @@ from typing import Any
 import numpy as np
 from PyQt6.QtCore import QMetaObject, QObject, Qt, QThread, QTimer, pyqtSlot
 
+from adv_tg import native_bridge as _nb
 from adv_tg.audio.capture import AudioCapture
+from adv_tg.audio.live_runtime import (
+    LiveRuntimeStatus,
+    NativeLiveRuntime,
+    live_runtime_available,
+)
 from adv_tg.audio.process_capture import ProcessAudioCapture
 from adv_tg.core.models import WatchConfig
 from adv_tg.core.sample_stream import SamplesOverwritten, SampleStream
@@ -111,8 +117,9 @@ LOW_LEVEL_DBFS: float = -40.0
 NO_SIGNAL_DBFS: float = -70.0
 BAR_FLOOR_DBFS: float = -60.0
 
-# Capture isolation (phase 1d).
-CAPTURE_IN_SEPARATE_PROCESS: bool = True
+# Phase 2: live capture runs in-process via C++20 NativeLiveRuntime / NativeAudioCapture
+# (no child process, no GIL in the PortAudio callback).
+CAPTURE_IN_SEPARATE_PROCESS: bool = False
 INPROC_ENV_VAR: str = "ADV_TG_CAPTURE_INPROC"
 
 CaptureFactory = Callable[..., Any]
@@ -120,7 +127,7 @@ StreamFactory = Callable[[float], SampleStream]
 
 
 def capture_in_separate_process() -> bool:
-    """True unless ``CAPTURE_IN_SEPARATE_PROCESS`` is False or ``ADV_TG_CAPTURE_INPROC`` is set."""
+    """False in Phase 2+ (single-process C++20 runtime); True only if explicitly enabled."""
     forced = os.environ.get(INPROC_ENV_VAR, "").strip().lower() in ("1", "true", "yes", "on")
     return CAPTURE_IN_SEPARATE_PROCESS and not forced
 
@@ -643,6 +650,8 @@ class CaptureStreamWorker(BaseStreamWorker):
         parent: QObject | None = None,
     ) -> None:
         super().__init__(config, parent=parent)
+        self._custom_capture_factory = capture_factory
+        self._custom_stream_factory = stream_factory
         self._capture_factory: CaptureFactory = capture_factory or _default_capture_factory
         self._stream_factory: StreamFactory = stream_factory or _default_stream_factory
         self._lock = threading.Lock()
@@ -652,14 +661,55 @@ class CaptureStreamWorker(BaseStreamWorker):
         self._thread: QThread | None = None
         self._reader: _CaptureReader | None = None
         self._stuck_threads: list[QThread] = []
+        self._live_rt: NativeLiveRuntime | None = None
+        self._live_timer: QTimer | None = None
+        self._live_session = 0
+        self._live_open_params: tuple[int, str] | None = None
+        self._live_t_start = 0.0
+        self._live_next_level = 0.0
+        self._live_next_health = 0.0
+        self._live_waveforms = 0
+        self._live_max_tick_ns = 0
         self.stream: SampleStream | None = None
 
     # ------------------------------------------------------------------ helpers
     @property
     def open_params(self) -> tuple[int, str] | None:
         """``(blocksize, latency)`` actually used by the current/last session."""
+        if self._live_open_params is not None:
+            return self._live_open_params
         reader = self._reader
         return None if reader is None else reader.open_params
+
+    def _use_native_live(self) -> bool:
+        """True when this worker should run on the single-process C++20 LiveRuntime."""
+        return (
+            self._custom_capture_factory is None
+            and self._custom_stream_factory is None
+            and not capture_in_separate_process()
+            and live_runtime_available()
+        )
+
+    def _build_live_runtime(self, fs: float) -> NativeLiveRuntime:
+        """Create the C++20 ``NativeLiveRuntime`` for one session (overridden by subclasses)."""
+        return NativeLiveRuntime(
+            mode=_nb.LIVE_MODE_CAPTURE_ONLY,
+            source=_nb.LIVE_SOURCE_DEVICE,
+            sample_rate=fs,
+            bph=float(self._config.bph),
+            device_id=self._device_id,
+            blocksize=PRIMARY_BLOCKSIZE,
+            high_latency=(PRIMARY_LATENCY == "high"),
+            buffer_s=BUFFER_S,
+            waveform_window_s=WAVEFORM_WINDOW_S,
+            waveform_bins=WAVEFORM_BINS,
+        )
+
+    def _on_live_poll(self, rt: NativeLiveRuntime, status: LiveRuntimeStatus, now: float) -> None:
+        """Per-tick hook in the GUI thread for subclasses using ``NativeLiveRuntime``."""
+
+    def _on_live_finish(self, rt: NativeLiveRuntime, status: LiveRuntimeStatus) -> None:
+        """End-of-session hook in the GUI thread for subclasses using ``NativeLiveRuntime``."""
 
     def _make_hook(self, fs: float, stream: SampleStream) -> Any:
         """Per-session reader hook (see module docstring); None = capture only."""
@@ -675,6 +725,75 @@ class CaptureStreamWorker(BaseStreamWorker):
         if error:
             self.error_occurred.emit(error)
         self.session_finished.emit()
+
+    def _stop_live_runtime(self) -> None:
+        timer, self._live_timer = self._live_timer, None
+        if timer is not None:
+            timer.stop()
+            timer.deleteLater()
+        rt, self._live_rt = self._live_rt, None
+        if rt is None:
+            return
+        try:
+            rt.stop()
+            status = rt.status()
+            self._on_live_finish(rt, status)
+            elapsed = time.perf_counter() - self._live_t_start if self._live_t_start else 0.0
+            logger.info(
+                "Resumen LiveRuntime C++: %.1f s, plot %.1f FPS, tick máx %.2f ms, ingesta %.2f %%, "
+                "overflows %d, callbacks %d, callback máx %.0f µs, updates %d (máx %.2f ms)",
+                elapsed,
+                self._live_waveforms / elapsed if elapsed > 0 else 0.0,
+                self._live_max_tick_ns / 1e6,
+                100.0 * status.ingest_ratio,
+                status.status_flags,
+                status.callbacks,
+                status.max_callback_us,
+                status.updates,
+                status.max_analysis_ms,
+            )
+        finally:
+            rt.close()
+
+    def _poll_live(self) -> None:
+        t0 = time.perf_counter_ns()
+        rt = self._live_rt
+        if rt is None:
+            return
+        status = rt.status()
+        now = time.perf_counter()
+        if status.state == _nb.LIVE_STATE_RUNNING:
+            if self._live_open_params is None:
+                self._live_open_params = (
+                    status.open_blocksize,
+                    "high" if status.open_high_latency else "low",
+                )
+            wf = rt.read_waveform()
+            if wf is not None:
+                self.waveform_ready.emit(wf[0], wf[1])
+                self._live_waveforms += 1
+            if now >= self._live_next_level:
+                lvl = rt.read_level()
+                if lvl.valid:
+                    self._live_next_level = max(self._live_next_level + LEVEL_PERIOD_S, now)
+                    self.level_updated.emit(lvl.peak_dbfs, lvl.rms_dbfs, lvl.saturated)
+            if now >= self._live_next_health:
+                self._live_next_health = max(self._live_next_health + HEALTH_PERIOD_S, now)
+                self.capture_health.emit(100.0 * status.ingest_ratio, int(status.status_flags))
+            self._on_live_poll(rt, status, now)
+        elif status.state in (_nb.LIVE_STATE_FINISHED, _nb.LIVE_STATE_ERROR):
+            session = self._live_session
+            error = (
+                None
+                if status.state == _nb.LIVE_STATE_FINISHED
+                else (status.error or "El dispositivo de audio dejó de enviar datos.")
+            )
+            self._stop_live_runtime()
+            self._finish(session, error)
+            return
+        dt = time.perf_counter_ns() - t0
+        if dt > self._live_max_tick_ns:
+            self._live_max_tick_ns = dt
 
     def _join_thread(self) -> None:
         thread = self._thread
@@ -711,10 +830,11 @@ class CaptureStreamWorker(BaseStreamWorker):
         super().update_watch_config(config)
 
     def start_stream(self) -> None:
-        """Start capturing in a new worker thread (the device opens there)."""
+        """Start capturing (C++20 LiveRuntime in one process, or injected factory thread)."""
         if self._active:
             logger.warning("CaptureStreamWorker.start_stream ignorado: ya está capturando")
             return
+        self._stop_live_runtime()
         self._join_thread()  # leftovers from a session that ended by itself
         fs = float(self._config.sample_rate)
         with self._lock:
@@ -722,6 +842,33 @@ class CaptureStreamWorker(BaseStreamWorker):
             session = self._session
             self._finished = False
             self._active = True
+        if self._use_native_live():
+            self._live_session = session
+            self._live_open_params = None
+            self._live_waveforms = 0
+            self._live_max_tick_ns = 0
+            try:
+                rt = self._build_live_runtime(fs)
+                rt.start()
+            except Exception as exc:
+                logger.error("No se pudo iniciar LiveRuntime C++: %s", exc)
+                self._finish(session, str(exc))
+                return
+            self._live_rt = rt
+            self.stream = rt.stream
+            self._live_t_start = time.perf_counter()
+            self._live_next_level = self._live_t_start + LEVEL_PERIOD_S
+            self._live_next_health = self._live_t_start + HEALTH_PERIOD_S
+            timer = QTimer(self)
+            timer.setTimerType(Qt.TimerType.PreciseTimer)
+            timer.setInterval(TICK_MS)
+            timer.timeout.connect(self._poll_live)
+            timer.start()
+            self._live_timer = timer
+            _dbg.process_start(
+                "CaptureStreamWorker(LiveRuntime)", session=session, device=self._device_id, fs=fs
+            )
+            return
         self.stream = self._stream_factory(fs)
         thread = QThread()
         thread.setObjectName(f"CaptureReader-{session}")
@@ -743,8 +890,9 @@ class CaptureStreamWorker(BaseStreamWorker):
         _dbg.process_start("CaptureStreamWorker", session=session, device=self._device_id, fs=fs)
 
     def stop_stream(self) -> None:
-        """Stop capturing, close the device and end the thread (bounded wait)."""
+        """Stop capturing, close the device and end the session (bounded wait)."""
         session = self._session
+        self._stop_live_runtime()
         self._join_thread()
         self._finish(session, None)
 

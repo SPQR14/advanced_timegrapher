@@ -32,6 +32,7 @@ add_executable(advtg_cpp_tests
   test_golden_live.cpp
   test_golden_batch_pps.cpp
   test_phase1_library.cpp
+  test_phase2_live_runtime.cpp
   "${ADVTG_MINIZ_C}"
 )
 set_target_properties(advtg_cpp_tests PROPERTIES

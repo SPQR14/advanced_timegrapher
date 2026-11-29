@@ -565,6 +565,8 @@ typedef struct advtg_audio_device_info {
 
 ADVTG_C_API int advtg_set_portaudio_library(const char* path);
 ADVTG_C_API int32_t advtg_list_input_devices(advtg_audio_device_info* out, int32_t cap);
+/* Query input device name (device_id < 0 = default input); returns length or < 0 if unavailable. */
+ADVTG_C_API int32_t advtg_input_device_name(int32_t device_id, char* buf, int32_t cap);
 ADVTG_C_API int32_t advtg_audio_devices_text(char* buf, int32_t cap);
 
 typedef struct advtg_csv_result_row {
@@ -823,6 +825,131 @@ typedef struct advtg_synth_config {
 
 ADVTG_C_API void advtg_synth_config_default(advtg_synth_config* cfg);
 ADVTG_C_API int64_t advtg_synth_watch(const advtg_synth_config* cfg, double* out, size_t cap);
+
+/* ------------------------------------------------------------------ live runtime (Phase 2) */
+/* Single-process multi-threaded C++20 live runtime: capture/replay/synthetic producer ->
+ * lock-free SPSC NativeSampleStream -> background analysis/PPS/FLAC thread -> bounded double/ring
+ * snapshot queue consumed from one GUI thread without serialization or GIL stalls. */
+enum {
+    ADVTG_LIVE_MODE_CAPTURE_ONLY = 0,
+    ADVTG_LIVE_MODE_MEASURE = 1,
+    ADVTG_LIVE_MODE_PPS = 2
+};
+
+enum {
+    ADVTG_LIVE_SOURCE_DEVICE = 0,
+    ADVTG_LIVE_SOURCE_FILE = 1,
+    ADVTG_LIVE_SOURCE_SYNTHETIC = 2,
+    ADVTG_LIVE_SOURCE_EXTERNAL = 3
+};
+
+enum {
+    ADVTG_LIVE_STATE_IDLE = 0,
+    ADVTG_LIVE_STATE_STARTING = 1,
+    ADVTG_LIVE_STATE_RUNNING = 2,
+    ADVTG_LIVE_STATE_STOPPING = 3,
+    ADVTG_LIVE_STATE_FINISHED = 4,
+    ADVTG_LIVE_STATE_ERROR = 5
+};
+
+typedef struct advtg_live_config {
+    advtg_session_config session;
+    advtg_synth_config synth;
+    int32_t mode;                     /* ADVTG_LIVE_MODE_* */
+    int32_t source;                   /* ADVTG_LIVE_SOURCE_* */
+    int32_t device_id;                /* PortAudio device index (< 0 = default input) */
+    int32_t blocksize;                /* primary blocksize (default 1024; fallback 0) */
+    int32_t high_latency;             /* 1 = high latency (default), 0 = low */
+    int32_t waveform_bins;            /* min/max bins for live waveform (default 960) */
+    double buffer_s;                  /* ring buffer duration in seconds (default 10.0) */
+    double analysis_period_s;         /* update interval in seconds (default 0.25, 4-8 Hz) */
+    double waveform_window_s;         /* live waveform window in seconds (default 0.6) */
+    double replay_speed;              /* file/synthetic speed factor (default 1.0) */
+    double pps_threshold_sigma;       /* PPS detector threshold (default 8.0) */
+    double pps_nominal_period_s;      /* PPS period in seconds (default 1.0) */
+    double pps_reference_sigma_ppm;   /* PPS reference sigma in ppm (default 0.05) */
+    int64_t perf_offset_ns;           /* offset added to steady clock when stamping host_ns */
+    const char* pa_lib_path;          /* optional PortAudio library path hint (NULL = default) */
+    const char* replay_path;          /* audio file path when source == ADVTG_LIVE_SOURCE_FILE */
+    const char* record_path;          /* optional FLAC path to record (NULL/empty = disabled) */
+    const advtg_audio_tag* record_tags;
+    size_t n_record_tags;
+} advtg_live_config;
+
+typedef struct advtg_live_level {
+    double peak_dbfs;   /* -inf for silence */
+    double rms_dbfs;    /* -inf for silence */
+    int32_t saturated;  /* 1 when peak_dbfs >= -1.0 */
+    int32_t valid;      /* 1 when new samples were measured since previous call */
+} advtg_live_level;
+
+typedef struct advtg_live_status {
+    int32_t state;             /* ADVTG_LIVE_STATE_* */
+    int32_t active;            /* 1 while starting/running */
+    int32_t exhausted;         /* 1 when file/synthetic/external source ended normally */
+    int32_t open_blocksize;    /* actual blocksize opened */
+    int32_t open_high_latency; /* actual latency mode opened */
+    int32_t channels;          /* device input channels opened */
+    double actual_sample_rate;
+    double ingest_ratio;
+    int64_t total_samples;
+    int64_t stream_blocks;
+    int64_t status_flags;
+    int64_t callbacks;
+    int64_t callback_errors;
+    double max_callback_us;
+    uint64_t snapshot_seq;
+    uint64_t updates;
+    uint64_t snapshots_dropped;
+    double max_analysis_ms;
+    int64_t recorded_frames;
+    int64_t recorded_lost;
+    int64_t pps_lost_samples;
+    int32_t has_pps;
+    int32_t _pad;
+    char error[256];
+} advtg_live_status;
+
+typedef struct advtg_live_runtime advtg_live_runtime;
+
+ADVTG_C_API void advtg_live_config_default(advtg_live_config* cfg, double sample_rate, double bph);
+ADVTG_C_API advtg_live_runtime* advtg_live_create(const advtg_live_config* cfg);
+ADVTG_C_API void advtg_live_destroy(advtg_live_runtime* rt);
+ADVTG_C_API int advtg_live_start(advtg_live_runtime* rt);
+ADVTG_C_API int advtg_live_stop(advtg_live_runtime* rt);
+ADVTG_C_API void* advtg_live_stream(advtg_live_runtime* rt);
+ADVTG_C_API void advtg_live_external_finish(advtg_live_runtime* rt, int exhausted,
+                                            const char* error_msg);
+ADVTG_C_API int advtg_live_status_get(const advtg_live_runtime* rt, advtg_live_status* out);
+
+/* Pop next snapshot into rt's consumer slot: 1 = popped, 0 = none pending, < 0 = error. */
+ADVTG_C_API int advtg_live_poll_snapshot(advtg_live_runtime* rt, advtg_snapshot* out);
+ADVTG_C_API int64_t advtg_live_snapshot_waveform(const advtg_live_runtime* rt, double* out,
+                                                 int64_t cap);
+ADVTG_C_API int64_t advtg_live_snapshot_tape(const advtg_live_runtime* rt, double* time_s,
+                                             double* offset_ms, int8_t* parity, int64_t cap);
+ADVTG_C_API int64_t advtg_live_snapshot_metric_windows(const advtg_live_runtime* rt,
+                                                       advtg_window_rate* out, int64_t cap);
+ADVTG_C_API int32_t advtg_live_snapshot_metric_warnings(const advtg_live_runtime* rt, char* buf,
+                                                        int32_t cap);
+ADVTG_C_API int32_t advtg_live_snapshot_detector_warnings(const advtg_live_runtime* rt, char* buf,
+                                                          int32_t cap);
+ADVTG_C_API int32_t advtg_live_snapshot_metric_warning_codes(const advtg_live_runtime* rt,
+                                                             advtg_warning* out, int32_t cap);
+ADVTG_C_API int32_t advtg_live_snapshot_detector_warning_codes(const advtg_live_runtime* rt,
+                                                               advtg_warning* out, int32_t cap);
+
+/* Latest PPS estimate: 1 = updated since last poll, 0 = unchanged, < 0 = error. */
+ADVTG_C_API int advtg_live_poll_pps(advtg_live_runtime* rt, advtg_pps_estimate* out);
+ADVTG_C_API int64_t advtg_live_pps_residuals(const advtg_live_runtime* rt, double* t_s,
+                                             double* residual_us, int64_t cap);
+
+/* Smooth-scrolling min/max decimated waveform (fixed absolute bin grid). Returns point count. */
+ADVTG_C_API int64_t advtg_live_read_waveform(advtg_live_runtime* rt, double* time_ms,
+                                             double* values, int64_t cap);
+/* Peak/RMS dBFS and saturation over samples arrived since the previous call. */
+ADVTG_C_API int advtg_live_read_level(advtg_live_runtime* rt, advtg_live_level* out);
+ADVTG_C_API const char* advtg_live_last_error(const advtg_live_runtime* rt);
 
 #ifdef __cplusplus
 }

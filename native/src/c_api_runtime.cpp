@@ -166,6 +166,11 @@ ADVTG_API const char* advtg_cap_last_error(const void* h) {
 
 ADVTG_C_API int advtg_set_portaudio_library(const char*) { return ADVTG_ERR_UNAVAILABLE; }
 
+ADVTG_C_API int32_t advtg_input_device_name(int32_t, char* buf, int32_t cap) {
+    if (buf && cap > 0) buf[0] = '\0';
+    return ADVTG_ERR_UNAVAILABLE;
+}
+
 ADVTG_C_API int32_t advtg_list_input_devices(advtg_audio_device_info* out, int32_t cap) {
     if (out && cap > 0) {
         std::memset(out, 0, sizeof *out);
