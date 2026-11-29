@@ -93,6 +93,13 @@ which update-desktop-database &>/dev/null && update-desktop-database %{_datadir}
 which gtk-update-icon-cache &>/dev/null && gtk-update-icon-cache -f -t %{_datadir}/icons/hicolor &>/dev/null || :
 
 %changelog
+* Sat Nov 28 2026 Alberto Pico <albertopicolara@gmail.com> - 2.2.0-1
+- Release version 2.2.0 ("Turbo Stage III"): Phase 2 single-process multi-threaded
+  C++20 LiveRuntime below the GUI (GIL-free PortAudio capture, file replay,
+  synthetic watch source, background MeasurementSession and GPS PPS threads,
+  atomic 24-bit FLAC session recording, zero-serialization snapshot ring buffer,
+  native smooth-scrolling Playout waveform and input level meter; eliminates
+  child processes and pickle IPC).
 * Fri Nov 27 2026 Alberto Pico <albertopicolara@gmail.com> - 2.1.0-1
 - Release version 2.1.0: Phase 1 C++20 application library below the GUI (native
   WAV/FLAC audio I/O with Vorbis/WAV metadata, GPS PPS calibrator, batch metrics,

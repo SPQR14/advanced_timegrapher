@@ -13,7 +13,7 @@
 .EXAMPLE
     .\scripts\build_windows_local.ps1
     .\scripts\build_windows_local.ps1 -Target zen5 -SkipMsix
-    .\scripts\build_windows_local.ps1 -UploadRelease v2.1.0
+    .\scripts\build_windows_local.ps1 -UploadRelease v2.2.0
 #>
 [CmdletBinding()]
 param(

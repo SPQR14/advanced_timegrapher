@@ -980,6 +980,52 @@ def _declare(cdll: ctypes.CDLL) -> None:
         cdll.advtg_synth_config_default.restype = None
         cdll.advtg_synth_watch.argtypes = [vp, vp, sz]
         cdll.advtg_synth_watch.restype = i64
+    if hasattr(cdll, "advtg_input_device_name"):
+        cdll.advtg_input_device_name.argtypes = [i32, cp, i32]
+        cdll.advtg_input_device_name.restype = i32
+    if hasattr(cdll, "advtg_live_create"):
+        cdll.advtg_live_config_default.argtypes = [vp, dbl, dbl]
+        cdll.advtg_live_config_default.restype = None
+        cdll.advtg_live_create.argtypes = [vp]
+        cdll.advtg_live_create.restype = vp
+        cdll.advtg_live_destroy.argtypes = [vp]
+        cdll.advtg_live_destroy.restype = None
+        cdll.advtg_live_start.argtypes = [vp]
+        cdll.advtg_live_start.restype = ctypes.c_int
+        cdll.advtg_live_stop.argtypes = [vp]
+        cdll.advtg_live_stop.restype = ctypes.c_int
+        cdll.advtg_live_stream.argtypes = [vp]
+        cdll.advtg_live_stream.restype = vp
+        cdll.advtg_live_external_finish.argtypes = [vp, ctypes.c_int, cp]
+        cdll.advtg_live_external_finish.restype = None
+        cdll.advtg_live_status_get.argtypes = [vp, vp]
+        cdll.advtg_live_status_get.restype = ctypes.c_int
+        cdll.advtg_live_poll_snapshot.argtypes = [vp, vp]
+        cdll.advtg_live_poll_snapshot.restype = ctypes.c_int
+        cdll.advtg_live_snapshot_waveform.argtypes = [vp, vp, i64]
+        cdll.advtg_live_snapshot_waveform.restype = i64
+        cdll.advtg_live_snapshot_tape.argtypes = [vp, vp, vp, vp, i64]
+        cdll.advtg_live_snapshot_tape.restype = i64
+        cdll.advtg_live_snapshot_metric_windows.argtypes = [vp, vp, i64]
+        cdll.advtg_live_snapshot_metric_windows.restype = i64
+        cdll.advtg_live_snapshot_metric_warnings.argtypes = [vp, cp, i32]
+        cdll.advtg_live_snapshot_metric_warnings.restype = i32
+        cdll.advtg_live_snapshot_detector_warnings.argtypes = [vp, cp, i32]
+        cdll.advtg_live_snapshot_detector_warnings.restype = i32
+        cdll.advtg_live_snapshot_metric_warning_codes.argtypes = [vp, vp, i32]
+        cdll.advtg_live_snapshot_metric_warning_codes.restype = i32
+        cdll.advtg_live_snapshot_detector_warning_codes.argtypes = [vp, vp, i32]
+        cdll.advtg_live_snapshot_detector_warning_codes.restype = i32
+        cdll.advtg_live_poll_pps.argtypes = [vp, vp]
+        cdll.advtg_live_poll_pps.restype = ctypes.c_int
+        cdll.advtg_live_pps_residuals.argtypes = [vp, vp, vp, i64]
+        cdll.advtg_live_pps_residuals.restype = i64
+        cdll.advtg_live_read_waveform.argtypes = [vp, vp, vp, i64]
+        cdll.advtg_live_read_waveform.restype = i64
+        cdll.advtg_live_read_level.argtypes = [vp, vp]
+        cdll.advtg_live_read_level.restype = ctypes.c_int
+        cdll.advtg_live_last_error.argtypes = [vp]
+        cdll.advtg_live_last_error.restype = cp
 
 
 class NativeBeatStruct(ctypes.Structure):
@@ -1645,6 +1691,93 @@ class NativeSynthConfigStruct(ctypes.Structure):
     ]
 
 
+LIVE_MODE_CAPTURE_ONLY = 0
+LIVE_MODE_MEASURE = 1
+LIVE_MODE_PPS = 2
+
+LIVE_SOURCE_DEVICE = 0
+LIVE_SOURCE_FILE = 1
+LIVE_SOURCE_SYNTHETIC = 2
+LIVE_SOURCE_EXTERNAL = 3
+
+LIVE_STATE_IDLE = 0
+LIVE_STATE_STARTING = 1
+LIVE_STATE_RUNNING = 2
+LIVE_STATE_STOPPING = 3
+LIVE_STATE_FINISHED = 4
+LIVE_STATE_ERROR = 5
+
+
+class NativeLiveConfigStruct(ctypes.Structure):
+    """``advtg_live_config`` (native/include/advtg.h)."""
+
+    _fields_ = [
+        ("session", NativeSessionConfigStruct),
+        ("synth", NativeSynthConfigStruct),
+        ("mode", ctypes.c_int32),
+        ("source", ctypes.c_int32),
+        ("device_id", ctypes.c_int32),
+        ("blocksize", ctypes.c_int32),
+        ("high_latency", ctypes.c_int32),
+        ("waveform_bins", ctypes.c_int32),
+        ("buffer_s", ctypes.c_double),
+        ("analysis_period_s", ctypes.c_double),
+        ("waveform_window_s", ctypes.c_double),
+        ("replay_speed", ctypes.c_double),
+        ("pps_threshold_sigma", ctypes.c_double),
+        ("pps_nominal_period_s", ctypes.c_double),
+        ("pps_reference_sigma_ppm", ctypes.c_double),
+        ("perf_offset_ns", ctypes.c_int64),
+        ("pa_lib_path", ctypes.c_char_p),
+        ("replay_path", ctypes.c_char_p),
+        ("record_path", ctypes.c_char_p),
+        ("record_tags", ctypes.POINTER(NativeAudioTagStruct)),
+        ("n_record_tags", ctypes.c_size_t),
+    ]
+
+
+class NativeLiveLevelStruct(ctypes.Structure):
+    """``advtg_live_level``."""
+
+    _fields_ = [
+        ("peak_dbfs", ctypes.c_double),
+        ("rms_dbfs", ctypes.c_double),
+        ("saturated", ctypes.c_int32),
+        ("valid", ctypes.c_int32),
+    ]
+
+
+class NativeLiveStatusStruct(ctypes.Structure):
+    """``advtg_live_status``."""
+
+    _fields_ = [
+        ("state", ctypes.c_int32),
+        ("active", ctypes.c_int32),
+        ("exhausted", ctypes.c_int32),
+        ("open_blocksize", ctypes.c_int32),
+        ("open_high_latency", ctypes.c_int32),
+        ("channels", ctypes.c_int32),
+        ("actual_sample_rate", ctypes.c_double),
+        ("ingest_ratio", ctypes.c_double),
+        ("total_samples", ctypes.c_int64),
+        ("stream_blocks", ctypes.c_int64),
+        ("status_flags", ctypes.c_int64),
+        ("callbacks", ctypes.c_int64),
+        ("callback_errors", ctypes.c_int64),
+        ("max_callback_us", ctypes.c_double),
+        ("snapshot_seq", ctypes.c_uint64),
+        ("updates", ctypes.c_uint64),
+        ("snapshots_dropped", ctypes.c_uint64),
+        ("max_analysis_ms", ctypes.c_double),
+        ("recorded_frames", ctypes.c_int64),
+        ("recorded_lost", ctypes.c_int64),
+        ("pps_lost_samples", ctypes.c_int64),
+        ("has_pps", ctypes.c_int32),
+        ("_pad", ctypes.c_int32),
+        ("error", ctypes.c_char * 256),
+    ]
+
+
 @lru_cache(maxsize=1)
 def lib() -> ctypes.CDLL | None:
     """The loaded native engine, or None (disabled, missing, wrong ABI or not loadable)."""
@@ -1800,7 +1933,7 @@ def ensure_sndfile_hint() -> None:
 
 
 def ensure_portaudio_hint() -> None:
-    """Point native device enumeration to bundled PortAudio if present."""
+    """Point native device enumeration & capture to bundled PortAudio if present."""
     cdll = lib()
     if cdll is None or not hasattr(cdll, "advtg_set_portaudio_library"):
         return
@@ -1808,7 +1941,17 @@ def ensure_portaudio_hint() -> None:
     if key in _HINTED_LIBS:
         return
     _HINTED_LIBS.add(key)
-    path = _find_bundled_lib("_sounddevice_data", _platform_lib_patterns("portaudio"))
+    patterns = _platform_lib_patterns("portaudio")
+    path = _find_bundled_lib("_sounddevice_data", patterns)
+    if not path:
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            base = Path(meipass)
+            for pat in patterns:
+                matches = sorted(base.glob(pat))
+                if matches:
+                    path = str(_select_platform_dll(matches))
+                    break
     if path:
         cdll.advtg_set_portaudio_library(path.encode("utf-8"))
 

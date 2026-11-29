@@ -73,6 +73,7 @@ hiddenimports = [
     "adv_tg.dsp.engine",
     "adv_tg.dsp.filters",
     "adv_tg.ui.native_plots",
+    "adv_tg.audio.live_runtime",
     "adv_tg.audio.capture_process",
     "adv_tg.audio.analysis_process",
     "sounddevice",

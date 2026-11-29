@@ -169,6 +169,10 @@ def test_default_factory_and_inproc_override(monkeypatch: pytest.MonkeyPatch) ->
     stream = SampleStream(FS, FS)
     kw = {"device": None, "sample_rate": FS, "blocksize": BLOCK, "latency": "low"}
     monkeypatch.delenv(cw.INPROC_ENV_VAR, raising=False)
+    # Phase 2+: single-process C++20 runtime is the default (no child process).
+    assert not cw.capture_in_separate_process()
+    assert isinstance(cw._default_capture_factory(stream, **kw), AudioCapture)
+    monkeypatch.setattr(cw, "CAPTURE_IN_SEPARATE_PROCESS", True)
     assert cw.capture_in_separate_process()
     assert isinstance(cw._default_capture_factory(stream, **kw), ProcessAudioCapture)
     monkeypatch.setenv(cw.INPROC_ENV_VAR, "1")
