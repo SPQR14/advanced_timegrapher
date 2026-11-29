@@ -103,14 +103,23 @@ TEST_CASE("LiveRuntime synthetic source measures, streams waveform/level and rec
     std::vector<advtg_snapshot> snaps;
     bool saw_full_wave = false;
     bool saw_level = false;
+    bool saw_snap_wave = false;
+    bool saw_snap_tape = false;
+    auto drain_snaps = [&]() {
+        advtg_snapshot snap{};
+        while (advtg_live_poll_snapshot(rt, &snap) == 1) {
+            snaps.push_back(snap);
+            if (advtg_live_snapshot_waveform(rt, nullptr, 0) > 0) saw_snap_wave = true;
+            if (advtg_live_snapshot_tape(rt, nullptr, nullptr, nullptr, 0) > 0) {
+                saw_snap_tape = true;
+            }
+        }
+    };
     std::vector<double> w_t(2 * 960), w_v(2 * 960);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
     advtg_live_status st{};
-    advtg_snapshot snap{};
     while (std::chrono::steady_clock::now() < deadline) {
-        while (advtg_live_poll_snapshot(rt, &snap) == 1) {
-            snaps.push_back(snap);
-        }
+        drain_snaps();
         const std::int64_t wn = advtg_live_read_waveform(rt, w_t.data(), w_v.data(),
                                                          static_cast<std::int64_t>(w_t.size()));
         if (wn == 2 * 960 && std::fabs(w_t.back() - 600.0) < 10.0) {
@@ -125,7 +134,7 @@ TEST_CASE("LiveRuntime synthetic source measures, streams waveform/level and rec
         }
         advtg_live_status_get(rt, &st);
         if (st.state == ADVTG_LIVE_STATE_FINISHED || st.state == ADVTG_LIVE_STATE_ERROR) {
-            while (advtg_live_poll_snapshot(rt, &snap) == 1) snaps.push_back(snap);
+            drain_snaps();
             break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -145,8 +154,8 @@ TEST_CASE("LiveRuntime synthetic source measures, streams waveform/level and rec
     CHECK(std::fabs(last.display.rate_s_per_day - 6.0) < 0.6);
     CHECK(std::fabs(last.display.beat_error_ms - 0.5) < 0.08);
     CHECK(std::fabs(last.display.amplitude_deg - 270.0) < 12.0);
-    CHECK(advtg_live_snapshot_waveform(rt, nullptr, 0) > 0);
-    CHECK(advtg_live_snapshot_tape(rt, nullptr, nullptr, nullptr, 0) >= 0);
+    CHECK(saw_snap_wave);
+    CHECK(saw_snap_tape);
 
     REQUIRE(advtg_live_stop(rt) == ADVTG_OK);
     advtg_live_status_get(rt, &st);
