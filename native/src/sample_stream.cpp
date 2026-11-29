@@ -290,6 +290,24 @@ void minmax_decimate_f64(const double* signal, std::size_t n, std::size_t bins,
     }
 }
 
+void minmax_decimate_f32(const float* signal, std::size_t n, std::size_t bins,
+                         double* out_vals) noexcept {
+    if (!signal || !out_vals || bins == 0 || n < bins) return;
+    const std::size_t size = n / bins;
+    for (std::size_t b = 0; b < bins; ++b) {
+        const float* p = signal + b * size;
+        float mn = p[0];
+        float mx = p[0];
+        for (std::size_t i = 1; i < size; ++i) {
+            const float v = p[i];
+            if (v < mn) mn = v;
+            if (v > mx) mx = v;
+        }
+        out_vals[2 * b] = static_cast<double>(mn);
+        out_vals[2 * b + 1] = static_cast<double>(mx);
+    }
+}
+
 void channel_diff2_energy_f32(const float* block, std::size_t frames, std::size_t channels,
                               double* accum_energy) noexcept {
     if (!block || !accum_energy || frames < 3 || channels == 0) return;

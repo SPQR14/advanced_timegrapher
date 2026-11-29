@@ -40,14 +40,25 @@ from typing import Any
 import numpy as np
 from PyQt6.QtCore import QObject
 
+from adv_tg import native_bridge as _nb
 from adv_tg.audio.analysis_process import LocalAnalyzer, ProcessAnalyzer
 from adv_tg.audio.file_replay import FileReplay
+from adv_tg.audio.live_runtime import (
+    LiveRuntimeStatus,
+    NativeLiveRuntime,
+    input_device_name,
+)
 from adv_tg.core.adc_clock import PPM_TO_S_PER_DAY, AdcDrift, ClockLevel, drift_from_tags
 from adv_tg.core.metrics import AMPLITUDE_ONE_PARITY_PREFIX
 from adv_tg.core.models import BeatEvent, BeatTelemetry, WatchConfig
 from adv_tg.core.sample_stream import SamplesOverwritten, SampleStream
 from adv_tg.core.session import SessionConfig, SessionSnapshot
 from adv_tg.ui.capture_worker import (
+    BUFFER_S,
+    PRIMARY_BLOCKSIZE,
+    PRIMARY_LATENCY,
+    WAVEFORM_BINS,
+    WAVEFORM_WINDOW_S,
     CaptureFactory,
     CaptureStreamWorker,
     StreamFactory,
@@ -78,12 +89,12 @@ SPAN_S: float = 30.0
 #: Displayed tic/tac amplitudes further apart than this raise a warning.
 AMP_MISMATCH_DEG: float = 20.0
 _AMP_MISMATCH_PREFIX = "amplitud de tic y tac distinta"
+_ORIG_FILE_REPLAY = FileReplay
 
 
 def analysis_in_separate_process() -> bool:
-    """True unless ``ADV_TG_ANALYSIS_INPROC`` forces the analysis into the reader thread."""
-    forced = os.environ.get(INPROC_ENV_VAR, "").strip().lower() in ("1", "true", "yes", "on")
-    return not forced
+    """False in Phase 2+: analysis runs in the single-process C++20 runtime (no child, no GIL)."""
+    return False
 
 
 def replay_file() -> Path | None:
@@ -110,13 +121,7 @@ def replay_file() -> Path | None:
 
 def device_name(device_id: int | None) -> str | None:
     """PortAudio name of an input device (``None`` = default input), or None if unknown."""
-    try:
-        from adv_tg.audio.capture import load_sounddevice
-
-        info = load_sounddevice().query_devices(device_id, "input")
-        return str(info["name"]).strip() or None
-    except Exception:
-        return None
+    return input_device_name(device_id)
 
 
 def snapshot_to_telemetry(snap: SessionSnapshot, fs: float) -> BeatTelemetry:
@@ -369,16 +374,16 @@ class MeasureStreamWorker(CaptureStreamWorker):
         parent: QObject | None = None,
     ) -> None:
         self._replay = replay_file() if capture_factory is None else None
-        if capture_factory is None:
-            capture_factory = (
-                self._replay_factory if self._replay is not None else _default_capture_factory
-            )
         super().__init__(
             config,
             capture_factory=capture_factory,
             stream_factory=stream_factory,
             parent=parent,
         )
+        if capture_factory is None:
+            self._capture_factory = (
+                self._replay_factory if self._replay is not None else _default_capture_factory
+            )
         self._store = calibration_store
         self._record = record and self._replay is None
         self._record_enabled = True  # per session, see set_recording_enabled
@@ -390,6 +395,134 @@ class MeasureStreamWorker(CaptureStreamWorker):
             analysis_in_process = analysis_in_separate_process()
         self._analysis_in_process = bool(analysis_in_process)
         self._analyzer: LocalAnalyzer | ProcessAnalyzer | None = None
+        self._live_fs: float = float(self._config.sample_rate)
+        self._live_cal: AdcDrift | None = None
+        self._live_cal_source: str = "sin calibrar"
+        self._live_last_snap: SessionSnapshot | None = None
+        self._live_next_drift: float = 0.0
+        self._live_rec_path: Path | None = None
+        self._live_updates: int = 0
+
+    def _use_native_live(self) -> bool:
+        if not super()._use_native_live():
+            return False
+        if self._analysis_in_process:
+            return False
+        if self._replay is not None and FileReplay is not _ORIG_FILE_REPLAY:
+            return False
+        return True
+
+    def _build_live_runtime(self, fs: float) -> NativeLiveRuntime:
+        cal, source, name = self._calibration(fs)
+        cfg = self._config
+        session_cfg = SessionConfig(
+            sample_rate=fs,
+            bph=float(cfg.bph),
+            lift_angle_deg=None if cfg.quartz else float(cfg.lift_angle),
+            quartz=cfg.quartz,
+            normalize=cfg.normalize,
+            span_s=SPAN_S,
+            calibration=cal,
+            calibration_source=source,
+        )
+        self.discard_recording()
+        path: Path | None = None
+        tags: dict[str, str] = {}
+        if self._record and self._record_enabled:
+            fd, tmp = tempfile.mkstemp(prefix="adv_tg_sesion_", suffix=".flac")
+            os.close(fd)
+            path = Path(tmp)
+            try:
+                tags, _ = recording_tags(name, int(round(fs)), self._store)
+            except CalibrationStoreError:
+                tags, _ = recording_tags(None, int(round(fs)))
+            tags["ADV_TG_BPH"] = str(cfg.bph)
+            if cfg.quartz:
+                tags["ADV_TG_QUARTZ"] = "1"
+            else:
+                tags["ADV_TG_LIFT_ANGLE"] = f"{cfg.lift_angle:g}"
+            if cfg.normalize:
+                tags["ADV_TG_NORMALIZE"] = "1"
+            with self._rec_lock:
+                self._pending_recording = path
+        self._live_fs = fs
+        self._live_cal = cal
+        self._live_cal_source = source
+        self._live_last_snap = None
+        self._live_next_drift = 0.0
+        self._live_rec_path = path
+        self._live_updates = 0
+        _dbg.process_start(
+            "análisis de sesión (LiveRuntime C++)",
+            device=name,
+            bph=cfg.bph,
+            lift=cfg.lift_angle,
+            fs=fs,
+            normalize=cfg.normalize,
+            calibration=source,
+            recording=str(path) if path else None,
+        )
+        src_kind = _nb.LIVE_SOURCE_FILE if self._replay is not None else _nb.LIVE_SOURCE_DEVICE
+        return NativeLiveRuntime(
+            mode=_nb.LIVE_MODE_MEASURE,
+            source=src_kind,
+            sample_rate=fs,
+            bph=float(cfg.bph),
+            session_config=session_cfg,
+            device_id=self._device_id,
+            blocksize=PRIMARY_BLOCKSIZE,
+            high_latency=(PRIMARY_LATENCY == "high"),
+            buffer_s=BUFFER_S,
+            analysis_period_s=ANALYSIS_PERIOD_S,
+            waveform_window_s=WAVEFORM_WINDOW_S,
+            waveform_bins=WAVEFORM_BINS,
+            replay_path=self._replay,
+            record_path=path,
+            record_tags=tags or None,
+        )
+
+    def _emit_live_drift(self) -> None:
+        snap = self._live_last_snap
+        if snap is not None:
+            d: AdcDrift = snap.drift
+            source = snap.drift_source
+        elif self._live_cal is not None:
+            d = self._live_cal
+            source = self._live_cal_source
+        else:
+            return
+        self.drift_updated.emit(
+            self._live_fs * (1.0 + d.ppm * 1e-6), d.ppm, -PPM_TO_S_PER_DAY * d.ppm
+        )
+        sigma = d.uncertainty_ppm if d.level != ClockLevel.UNCALIBRATED else math.nan
+        self.clock_info.emit(sigma, int(d.level), source)
+
+    def _on_live_poll(self, rt: NativeLiveRuntime, status: LiveRuntimeStatus, now: float) -> None:
+        for snap in rt.poll_snapshots():
+            self.telemetry_ready.emit(snapshot_to_telemetry(snap, self._live_fs))
+            self._live_updates += 1
+            self._live_last_snap = snap
+        if now >= self._live_next_drift:
+            self._live_next_drift = max(self._live_next_drift + DRIFT_PERIOD_S, now)
+            self._emit_live_drift()
+
+    def _on_live_finish(self, rt: NativeLiveRuntime, status: LiveRuntimeStatus) -> None:
+        for snap in rt.poll_snapshots():
+            self.telemetry_ready.emit(snapshot_to_telemetry(snap, self._live_fs))
+            self._live_updates += 1
+            self._live_last_snap = snap
+        self._emit_live_drift()
+        rec_path, self._live_rec_path = self._live_rec_path, None
+        if rec_path is not None:
+            if status.recorded_frames <= 0:
+                rec_path.unlink(missing_ok=True)
+            self._recording_done(rec_path, int(status.recorded_frames))
+        _dbg.process_end(
+            "análisis de sesión (LiveRuntime C++)",
+            updates=self._live_updates,
+            max_analysis_ms=round(status.max_analysis_ms, 2),
+            recorded_lost=status.recorded_lost,
+        )
 
     def update_watch_config(self, config: WatchConfig) -> None:
         """Store the config; BPH / lift angle changes apply to the next session (warned)."""

@@ -260,6 +260,17 @@ Los binarios empaquetados de cada plataforma se miden en cada ejecución de `bui
 | Pruebas C++ (dorados live + lotes + PPS + librería fase 1) | `tests/cpp/` | 8 casos de Catch2 en verde (41 491 comprobaciones) |
 | Pruebas de paridad Python nativo vs Python puro | `tests/test_native_phase1.py` | Compara salidas nativas frente a `ADV_TG_DISABLE_NATIVE=1` |
 
+## 6d. Estado de la fase 2
+
+| Entregable | Dónde | Estado |
+|---|---|---|
+| API C99 de runtime en vivo (`advtg_live_*`, `advtg_input_device_name`, ABI aditiva) | `native/include/advtg.h`, `native/src/live_runtime.cpp`, `audio_capture.cpp` | Compila sin avisos en desktop y en build móvil estático (`ADVTG_STATIC=ON`, `AUDIO_CAPTURE=OFF`, `AUDIO_IO=OFF`); cero dependencias extra (`check_native_deps.py` OK) |
+| `LiveRuntime` C++20 multihilo (PortAudio / `FileReplay` / sintético / externo + hilo de análisis/PPS/FLAC + anillo de snapshots sin serializar + `Playout`/`minmax_decimate_f32`/nivel dBFS) | `native/src/live_runtime.cpp`, `native/src/sample_stream.cpp` | Un solo proceso, sin GIL en captura ni análisis, sin `multiprocessing` ni `pickle` |
+| Consumo desde un único `QTimer` en la GUI Python (`CaptureStreamWorker`, `MeasureStreamWorker`, `PpsCalibrationWorker`) | `src/adv_tg/audio/live_runtime.py`, `src/adv_tg/ui/{capture,measure,pps}_worker.py` | Cero procesos hijo por defecto, cero `QThread` lector en producción, sin `sounddevice` en caliente |
+| Pruebas C++ Catch2 y Python de Fase 2 | `tests/cpp/test_phase2_live_runtime.cpp`, `tests/test_live_runtime.py` | Sintético + FLAC + etiquetas, replay `nh34.flac`, desajuste de fs, PPS externo, saturación, integración `MeasureStreamWorker` |
+| Medición en vivo (`nh34.flac`, 30 s, Windows 11, Ryzen AI 9 HX 370, `offscreen`) | `scripts/baseline.py` | Retraso timer 16 ms: p50 `0.00 ms` / p99 `3.62 ms` / máx `17.8 ms` (`0` ticks > 33 ms); 30.1 FPS, ingesta `100.00 %`, `0` overflows, callback máx `13 µs`, análisis máx `4.53 ms` |
+| Suite completa + paridad dorados + lint | `pytest`, `ruff`, `--smoke-test` | 940 tests Python en verde (incl. 23 dorados), `ruff check`/`format` limpios, `--smoke-test` + referencia GPS PPS OK |
+
 ## 7. Riesgos
 
 | Riesgo | Mitigación |

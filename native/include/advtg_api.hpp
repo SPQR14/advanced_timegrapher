@@ -5,10 +5,12 @@
 // a C++ exception escape: they catch and return a negative error code / NaN.
 #pragma once
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(ADVTG_STATIC)
 #  define ADVTG_EXPORT __declspec(dllexport)
-#else
+#elif defined(__GNUC__) || defined(__clang__)
 #  define ADVTG_EXPORT __attribute__((visibility("default")))
+#else
+#  define ADVTG_EXPORT
 #endif
 
 #define ADVTG_API extern "C" ADVTG_EXPORT

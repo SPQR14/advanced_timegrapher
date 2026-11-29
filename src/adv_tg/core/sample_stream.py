@@ -124,6 +124,8 @@ class SampleStream:
         self._sample_rate = float(sample_rate)
         self._log_size = int(block_log_size)
         self._native: ctypes.c_void_p | None = None
+        self._owns_native: bool = True
+        self._owner: object | None = None
         if _nb.have(
             "advtg_stream_create",
             "advtg_stream_destroy",
@@ -148,9 +150,31 @@ class SampleStream:
         self._log_wall = np.zeros(self._log_size, dtype=np.int64)
         self._init_counters()
 
+    @classmethod
+    def from_native_handle(
+        cls,
+        handle: ctypes.c_void_p,
+        capacity: int,
+        sample_rate: float,
+        *,
+        block_log_size: int = 8192,
+        owner: object | None = None,
+    ) -> SampleStream:
+        """Borrow an existing native ``NativeSampleStream`` owned by ``LiveRuntime``."""
+        obj = cls.__new__(cls)
+        obj._capacity = int(capacity)
+        obj._sample_rate = float(sample_rate)
+        obj._log_size = int(block_log_size)
+        obj._native = ctypes.c_void_p(
+            handle.value if isinstance(handle, ctypes.c_void_p) else int(handle)
+        )
+        obj._owns_native = False
+        obj._owner = owner
+        return obj
+
     def __del__(self) -> None:
         h = getattr(self, "_native", None)
-        if h is not None:
+        if h is not None and getattr(self, "_owns_native", True):
             self._native = None
             try:
                 cdll = _nb.lib()

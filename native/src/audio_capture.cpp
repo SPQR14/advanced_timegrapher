@@ -29,6 +29,19 @@ namespace advtg::runtime {
 
 namespace {
 
+std::mutex g_pa_hint_mu;
+std::string g_pa_hint;
+
+std::string pa_hint_copy() {
+    std::lock_guard<std::mutex> lk(g_pa_hint_mu);
+    return g_pa_hint;
+}
+
+int channels_to_open_from_max(int max_input_channels) noexcept {
+    if (max_input_channels <= 1) return 1;
+    return (max_input_channels <= 8) ? max_input_channels : 2;
+}
+
 // Minimal ABI-compatible PortAudio C definitions (v19).
 constexpr unsigned long kPaFloat32 = 0x00000001UL;
 constexpr int kPaContinue = 0;
@@ -215,7 +228,13 @@ int NativeAudioCapture::open(const char* pa_lib_path, int requested_channels) {
         last_error_ = "NativeSampleStream nulo";
         return -1;
     }
-    if (!pa_->load(pa_lib_path)) {
+    const std::string fallback_hint =
+        (!pa_lib_path || !*pa_lib_path) ? pa_hint_copy() : std::string();
+    const char* effective_hint =
+        (pa_lib_path && *pa_lib_path)
+            ? pa_lib_path
+            : (fallback_hint.empty() ? nullptr : fallback_hint.c_str());
+    if (!pa_->load(effective_hint)) {
         last_error_ = "No se pudo cargar libportaudio nativa";
         return -2;
     }
@@ -239,7 +258,10 @@ int NativeAudioCapture::open(const char* pa_lib_path, int requested_channels) {
     const double latency =
         high_latency_ ? dinfo->defaultHighInputLatency : dinfo->defaultLowInputLatency;
 
-    int try_ch[2] = {std::max(1, requested_channels), 1};
+    const int req_ch = (requested_channels > 0)
+                           ? requested_channels
+                           : channels_to_open_from_max(dinfo->maxInputChannels);
+    int try_ch[2] = {std::max(1, req_ch), 1};
     int n_try = (try_ch[0] > 1) ? 2 : 1;
     int last_err = -1;
     for (int i = 0; i < n_try; ++i) {
@@ -432,14 +454,6 @@ int NativeAudioCapture::on_pa_callback(const float* input, unsigned long frames,
 
 namespace {
 
-std::mutex g_pa_hint_mu;
-std::string g_pa_hint;
-
-std::string pa_hint_copy() {
-    std::lock_guard<std::mutex> lk(g_pa_hint_mu);
-    return g_pa_hint;
-}
-
 std::string lower_trim(const char* s) {
     if (!s) return "";
     std::string raw(s);
@@ -547,9 +561,38 @@ struct PaEnumApi {
 extern "C" {
 
 ADVTG_C_API int advtg_set_portaudio_library(const char* path) {
-    std::lock_guard<std::mutex> lk(g_pa_hint_mu);
-    g_pa_hint = path ? path : "";
+    std::lock_guard<std::mutex> lk(advtg::runtime::g_pa_hint_mu);
+    advtg::runtime::g_pa_hint = path ? path : "";
     return ADVTG_OK;
+}
+
+ADVTG_C_API int32_t advtg_input_device_name(int32_t device_id, char* buf, int32_t cap) {
+    if (buf && cap > 0) buf[0] = '\0';
+    PaEnumApi pa;
+    const std::string hint = advtg::runtime::pa_hint_copy();
+    if (!pa.load(hint.empty() ? nullptr : hint.c_str()) || pa.Initialize() != 0) {
+        return ADVTG_ERR_UNAVAILABLE;
+    }
+    int dev = device_id;
+    if (dev < 0) {
+        dev = pa.GetDefaultInputDevice ? pa.GetDefaultInputDevice() : -1;
+    }
+    std::string out_name;
+    if (dev >= 0 && dev < pa.GetDeviceCount()) {
+        const auto* d = static_cast<const PaEnumApi::DeviceInfo*>(pa.GetDeviceInfo(dev));
+        if (d && d->maxInputChannels >= 1) {
+            out_name = trim_raw(d->name);
+        }
+    }
+    pa.Terminate();
+    if (out_name.empty()) return 0;
+    if (buf && cap > 0) {
+        const std::size_t n =
+            std::min<std::size_t>(out_name.size(), static_cast<std::size_t>(cap - 1));
+        if (n) std::memcpy(buf, out_name.data(), n);
+        buf[n] = '\0';
+    }
+    return static_cast<int32_t>(out_name.size());
 }
 
 ADVTG_C_API int32_t advtg_list_input_devices(advtg_audio_device_info* out, int32_t cap) {
@@ -563,7 +606,7 @@ ADVTG_C_API int32_t advtg_list_input_devices(advtg_audio_device_info* out, int32
     devs.push_back(synth);
 
     PaEnumApi pa;
-    const std::string hint = pa_hint_copy();
+    const std::string hint = advtg::runtime::pa_hint_copy();
     if (pa.load(hint.empty() ? nullptr : hint.c_str()) && pa.Initialize() == 0) {
         const int count = pa.GetDeviceCount();
         std::vector<std::string> seen = {"synthetic ground-truth generator"};
@@ -600,7 +643,7 @@ ADVTG_C_API int32_t advtg_list_input_devices(advtg_audio_device_info* out, int32
 ADVTG_C_API int32_t advtg_audio_devices_text(char* buf, int32_t cap) {
     std::string text;
     PaEnumApi pa;
-    const std::string hint = pa_hint_copy();
+    const std::string hint = advtg::runtime::pa_hint_copy();
     if (!pa.load(hint.empty() ? nullptr : hint.c_str())) {
         text = "(PortAudio not available: library not found)";
     } else {

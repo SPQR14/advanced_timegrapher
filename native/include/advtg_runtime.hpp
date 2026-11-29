@@ -113,6 +113,8 @@ private:
 // ------------------------------------------------------------------ SIMD utilities & smoothers
 void minmax_decimate_f64(const double* signal, std::size_t n, std::size_t bins,
                          double* out_vals) noexcept;
+void minmax_decimate_f32(const float* signal, std::size_t n, std::size_t bins,
+                         double* out_vals) noexcept;
 
 void channel_diff2_energy_f32(const float* block, std::size_t frames, std::size_t channels,
                               double* accum_energy) noexcept;

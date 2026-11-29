@@ -17,10 +17,21 @@ from typing import Any
 import numpy as np
 from PyQt6.QtCore import QObject, pyqtSignal
 
+from adv_tg import native_bridge as _nb
+from adv_tg.audio.live_runtime import LiveRuntimeStatus, NativeLiveRuntime
 from adv_tg.core.models import WatchConfig
 from adv_tg.core.pps import PpsCalibrator, PpsDetector, PpsEstimate
 from adv_tg.core.sample_stream import SamplesOverwritten, SampleStream
-from adv_tg.ui.capture_worker import CaptureFactory, CaptureStreamWorker, StreamFactory
+from adv_tg.ui.capture_worker import (
+    BUFFER_S,
+    PRIMARY_BLOCKSIZE,
+    PRIMARY_LATENCY,
+    WAVEFORM_BINS,
+    WAVEFORM_WINDOW_S,
+    CaptureFactory,
+    CaptureStreamWorker,
+    StreamFactory,
+)
 from adv_tg.utils.debugger import Debugger
 
 __all__ = ["EMIT_PERIOD_S", "PpsCalibrationWorker"]
@@ -125,3 +136,37 @@ class PpsCalibrationWorker(CaptureStreamWorker):
 
     def _make_hook(self, fs: float, stream: SampleStream) -> _PpsHook:
         return _PpsHook(self, fs, stream)
+
+    def _build_live_runtime(self, fs: float) -> NativeLiveRuntime:
+        return NativeLiveRuntime(
+            mode=_nb.LIVE_MODE_PPS,
+            source=_nb.LIVE_SOURCE_DEVICE,
+            sample_rate=fs,
+            bph=float(self._config.bph),
+            device_id=self._device_id,
+            blocksize=PRIMARY_BLOCKSIZE,
+            high_latency=(PRIMARY_LATENCY == "high"),
+            buffer_s=BUFFER_S,
+            waveform_window_s=WAVEFORM_WINDOW_S,
+            waveform_bins=WAVEFORM_BINS,
+        )
+
+    def _on_live_poll(self, rt: NativeLiveRuntime, status: LiveRuntimeStatus, now: float) -> None:
+        est = rt.poll_pps()
+        if est is not None:
+            self.pps_updated.emit(est)
+
+    def _on_live_finish(self, rt: NativeLiveRuntime, status: LiveRuntimeStatus) -> None:
+        est = rt.poll_pps()
+        if est is not None:
+            self.pps_updated.emit(est)
+        if self.last_estimate is not None:
+            e = self.last_estimate
+            d = e.drift
+            logger.info(
+                "Calibración PPS terminada (LiveRuntime C++): %+.3f ± %.3f ppm, %d pulsos "
+                "(%d usados, %d saltos de fase, %d descartados), %.0f s, jitter %.1f µs, "
+                "muestras perdidas %d",
+                d.ppm, d.uncertainty_ppm, e.pulses, e.used, e.jumps, e.rejected,
+                e.span_s, e.jitter_us, status.pps_lost_samples,
+            )  # fmt: skip
